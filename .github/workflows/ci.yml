@@ -1,0 +1,92 @@
+name: SheltieBed CI
+
+on:
+  push:
+    branches: [main, "release/**"]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository with upstream history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install system build dependencies (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential zlib1g-dev libbz2-dev liblzma-dev python3
+
+      - name: Ensure Rust toolchain is installed
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build stock bedtools v2.31.1 baseline from pinned upstream commit
+        run: |
+          mkdir -p /tmp/bedtools-baseline
+          git archive 705ccfdf2c9a77d71560c8adcece0663c2f5e18e | tar -x -C /tmp/bedtools-baseline
+          make -C /tmp/bedtools-baseline -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+          /tmp/bedtools-baseline/bin/bedtools --version
+
+      - name: Run Rust core unit tests
+        run: |
+          cargo test --release --manifest-path crates/sheltiebed-core/Cargo.toml
+
+      - name: Build SheltieBed binary and compatibility links
+        run: |
+          make -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+          ./bin/sheltiebed --version
+          ./bin/bedtools --version
+
+      - name: Verify Cargo dependency licenses are strictly permissive
+        run: |
+          python3 - <<'PY'
+          import json, subprocess, sys
+          raw = subprocess.check_output(
+              ["cargo", "metadata", "--format-version", "1",
+               "--manifest-path", "crates/sheltiebed-core/Cargo.toml"],
+              text=True,
+          )
+          meta = json.loads(raw)
+          forbidden = ("GPL", "AGPL", "LGPL", "MPL")
+          bad = []
+          count = 0
+          for pkg in meta["packages"]:
+              if pkg["name"] == "sheltiebed-core":
+                  continue
+              count += 1
+              lic = pkg.get("license") or ""
+              if not lic or any(f in lic.upper() for f in forbidden):
+                  bad.append((pkg["name"], pkg["version"], lic))
+          print(f"Audited {count} external Cargo crates: {len(bad)} forbidden.")
+          if bad:
+              print("Forbidden licenses:", bad, file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - name: Run upstream bedtools2 core regression test suites against SheltieBed
+        run: |
+          SHIMDIR="$(mktemp -d)"
+          ln -s "$(command -v python3)" "$SHIMDIR/python"
+          export PATH="$SHIMDIR:$PATH"
+          cd test
+          for tool in intersect merge subtract coverage sort complement slop genomecov closest; do
+            echo "=== Running upstream suite: $tool ==="
+            (cd "$tool" && bash "test-${tool}.sh")
+          done
+          rm -rf "$SHIMDIR"
+
+      - name: Run differential parity suite (Rust default and SHELTIEBED_FORCE_UPSTREAM=1)
+        run: |
+          python3 tests/ci_sheltiebed_parity.py \
+            --baseline /tmp/bedtools-baseline/bin/bedtools \
+            --sheltiebed ./bin/sheltiebed

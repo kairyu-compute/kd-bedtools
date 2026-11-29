@@ -1,0 +1,24 @@
+[package]
+name = "sheltiebed-core"
+version = "0.1.0-rc.1"
+edition = "2021"
+license = "MIT"
+description = "Rust fast-path genomic interval engine for SheltieBed (MIT derivative of BEDTools v2.31.1)"
+
+[lib]
+name = "sheltiebed_core"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+itoa = "1.0"
+libc = "0.2"
+libdeflate-sys = "1.26"
+libdeflater = "1.26"
+memchr = "2.7"
+rustc-hash = "2.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

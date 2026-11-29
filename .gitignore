@@ -33,3 +33,9 @@ test/bigchroms/bigx.fasta
 test/bigchroms/bigx.fasta.fai
 test/getfasta/*.gzi
 test/getfasta/*.gz.fai
+crates/sheltiebed-core/target/
+target/
+dist/
+src/utils/htslib/libhts.a
+src/utils/htslib/config.h
+*.d

@@ -16,9 +16,11 @@
 ******************************************************************************/
 #include <iostream>
 #include <fstream>
+#include <cstring>
 #include <stdlib.h>
 #include "version.h"
 #include "BedtoolsDriver.h"
+#include "sheltiebed_ffi.h"
 
 using namespace std;
 
@@ -106,10 +108,47 @@ int parse_global_args(int argc, char** argv) {
 
 
 
+static bool sheltiebed_force_upstream_env() {
+	const char* val = getenv("SHELTIEBED_FORCE_UPSTREAM");
+	if (val == NULL || val[0] == '\0') return false;
+	if (strcmp(val, "0") == 0 || strcmp(val, "false") == 0 || strcmp(val, "FALSE") == 0) return false;
+	return true;
+}
+
+static int strip_sheltiebed_advisory_args(int argc, char** argv) {
+	for (int i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--memory-budget") == 0) {
+			int shift = (i + 1 < argc) ? 2 : 1;
+			for (int j = i + shift; j < argc; j++) {
+				argv[j - shift] = argv[j];
+			}
+			argc -= shift;
+			i--;
+		} else if (strncmp(argv[i], "--memory-budget=", 16) == 0) {
+			for (int j = i + 1; j < argc; j++) {
+				argv[j - 1] = argv[j];
+			}
+			argc -= 1;
+			i--;
+		}
+	}
+	return argc;
+}
+
 int main(int argc, char *argv[])
 {
 	argc = parse_global_args(argc, argv);
     // make sure the user at least entered a sub_command
+    if (argc < 2) return bedtools_help();
+
+    // Dispatch verified BED fast paths to compiled Rust static library unless disabled.
+    if (!sheltiebed_force_upstream_env()) {
+        int fast_rc = sheltiebed_try_fastpath(argc, (const char *const *)argv);
+        if (fast_rc != SHELTIEBED_FALLBACK_UPSTREAM) {
+            return fast_rc;
+        }
+    }
+    argc = strip_sheltiebed_advisory_args(argc, argv);
     if (argc < 2) return bedtools_help();
 
     string subCmd(argv[1]);
@@ -185,9 +224,17 @@ int main(int argc, char *argv[])
              subCmd == "-FAQ"  || subCmd == "-faq")
         return bedtools_faq();
 
-    // verison information
-    else if (subCmd == "-version" || subCmd == "--version")
-        cout << "bedtools " << VERSION << endl;
+    // version information
+    else if (subCmd == "-version" || subCmd == "--version") {
+        const char* prog = argv[0];
+        const char* base = strrchr(prog, '/');
+        base = base ? (base + 1) : prog;
+        if (strstr(base, "sheltiebed") != NULL) {
+            cout << "sheltiebed " << SHELTIEBED_VERSION << " (bedtools v2.31.1 compatible)" << endl;
+        } else {
+            cout << "bedtools v2.31.1 (sheltiebed " << SHELTIEBED_VERSION << ")" << endl;
+        }
+    }
 
     // verison information
     else if (subCmd == "-contact" || subCmd == "--contact")
@@ -295,6 +342,8 @@ int bedtools_help(void)
 	cout << endl;
 	cout << "[ General Parameters ]" << endl;
 	cout << "     --cram-ref    " << "Reference used by a CRAM input" << endl;
+	cout << "     --memory-budget  " << "Advisory memory budget for sort/intersect (e.g. 512M, or SHELTIEBED_MEMORY_BUDGET)" << endl;
+	cout << "     SHELTIEBED_FORCE_UPSTREAM=1  " << "Bypass Rust fast paths and run unmodified upstream bedtools2 C++" << endl;
 
     cout  << endl;
     cout  << "[ General help ]" << endl;

@@ -43,6 +43,18 @@ endif
 BT_LDFLAGS =
 BT_LIBS    = -lz -lm -lbz2 -llzma -lpthread
 
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
+SHELTIEBED_RUST_LIBS = -liconv
+else
+SHELTIEBED_RUST_LIBS = -ldl
+endif
+
+CARGO ?= cargo
+SHELTIEBED_CRATE_DIR = crates/sheltiebed-core
+SHELTIEBED_TARGET_DIR := $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),$(SHELTIEBED_CRATE_DIR)/target)
+SHELTIEBED_CORE_LIB = $(SHELTIEBED_TARGET_DIR)/release/libsheltiebed_core.a
+
 prefix ?= /usr/local
 
 SUBDIRS = $(SRC_DIR)/annotateBed \
@@ -118,7 +130,7 @@ UTIL_SUBDIRS =	$(SRC_DIR)/utils/FileRecordTools \
 				$(SRC_DIR)/utils/driver \
 				$(SRC_DIR)/utils/BamTools
 
-INCLUDES =		$(addprefix -I,$(SUBDIRS) $(UTIL_SUBDIRS)) \
+INCLUDES =		-I$(SRC_DIR) $(addprefix -I,$(SUBDIRS) $(UTIL_SUBDIRS)) \
 				-I$(SRC_DIR)/utils/BamTools/include \
 				-I$(HTSDIR) \
 				-I$(SRC_DIR)/utils/lineFileUtilities \
@@ -133,7 +145,7 @@ ALL_LDFLAGS  = $(BT_LDFLAGS) $(LDFLAGS)
 ALL_LIBS     = $(BT_LIBS) $(LIBS)
 
 
-all: print_banner $(BIN_DIR)/bedtools $(BIN_DIR)/intersectBed test/htsutil
+all: print_banner $(BIN_DIR)/sheltiebed $(BIN_DIR)/bedtools $(BIN_DIR)/intersectBed test/htsutil
 
 static: print_banner $(BIN_DIR)/bedtools.static
 
@@ -163,7 +175,7 @@ $(OBJ_DIR)/%.d: ;
 
 -include $(patsubst %.o,%.d,$(BUILT_OBJECTS))
 
-$(OBJ_DIR)/bedtools.o: $(SRC_DIR)/bedtools.cpp $(OBJ_DIR)/bedtools.d
+$(OBJ_DIR)/bedtools.o: $(SRC_DIR)/bedtools.cpp $(SRC_DIR)/sheltiebed_ffi.h $(OBJ_DIR)/bedtools.d
 	$(CXX_COMPILE)
 
 $(OBJ_DIR)/htsutil.o: $(SRC_DIR)/htsutil.cpp $(OBJ_DIR)/htsutil.d
@@ -173,18 +185,26 @@ $(OBJ_DIR)/htsutil.o: $(SRC_DIR)/htsutil.cpp $(OBJ_DIR)/htsutil.d
 HTSDIR = src/utils/htslib
 include $(HTSDIR)/htslib.mk
 
+# Build Rust static library (sheltiebed-core).
+$(SHELTIEBED_CORE_LIB): $(wildcard $(SHELTIEBED_CRATE_DIR)/src/*.rs) $(SHELTIEBED_CRATE_DIR)/Cargo.toml
+	@echo "- Building Rust core library (sheltiebed-core)."
+	$(CCPREFIX) $(CARGO) build --release --manifest-path $(SHELTIEBED_CRATE_DIR)/Cargo.toml
+
 # This order-only prerequisite ensures OBJ_DIR exists before building any .o file
 # but ignores the directory's timestamp, which changes every time a .o file is written.
 $(BUILT_OBJECTS): | $(OBJ_DIR)
 
-$(BIN_DIR)/bedtools: autoversion $(BUILT_OBJECTS) $(HTSDIR)/libhts.a | $(BIN_DIR)
-	@echo "- Building main bedtools binary."
-	$(CCPREFIX) $(CC_WRAPPER) $(CXX) $(ALL_LDFLAGS) -o $(BIN_DIR)/bedtools $(BUILT_OBJECTS) $(HTSDIR)/libhts.a $(ALL_LIBS)
+$(BIN_DIR)/sheltiebed: autoversion $(BUILT_OBJECTS) $(SHELTIEBED_CORE_LIB) $(HTSDIR)/libhts.a | $(BIN_DIR)
+	@echo "- Building main sheltiebed binary."
+	$(CCPREFIX) $(CC_WRAPPER) $(CXX) $(ALL_LDFLAGS) -o $(BIN_DIR)/sheltiebed $(BUILT_OBJECTS) $(SHELTIEBED_CORE_LIB) $(HTSDIR)/libhts.a $(ALL_LIBS) $(SHELTIEBED_RUST_LIBS)
 	@echo "done."
 
-$(BIN_DIR)/bedtools.static: autoversion $(BUILT_OBJECTS) $(HTSDIR)/libhts.a | $(BIN_DIR)
-	@echo "- Building main bedtools binary."
-	$(CCPREFIX) $(CC_WRAPPER) $(CXX) -static $(ALL_LDFLAGS) -o $(BIN_DIR)/bedtools.static $(BUILT_OBJECTS) $(HTSDIR)/libhts.a $(ALL_LIBS)
+$(BIN_DIR)/bedtools: $(BIN_DIR)/sheltiebed | $(BIN_DIR)
+	@ln -sf sheltiebed $(BIN_DIR)/bedtools
+
+$(BIN_DIR)/bedtools.static: autoversion $(BUILT_OBJECTS) $(SHELTIEBED_CORE_LIB) $(HTSDIR)/libhts.a | $(BIN_DIR)
+	@echo "- Building static sheltiebed/bedtools binary."
+	$(CCPREFIX) $(CC_WRAPPER) $(CXX) -static $(ALL_LDFLAGS) -o $(BIN_DIR)/bedtools.static $(BUILT_OBJECTS) $(SHELTIEBED_CORE_LIB) $(HTSDIR)/libhts.a $(ALL_LIBS) $(SHELTIEBED_RUST_LIBS)
 	@echo "done."
 
 test/htsutil: $(OBJ_DIR)/htsutil.o $(HTSDIR)/libhts.a
@@ -223,6 +243,7 @@ clean:
 	@rm -f $(VERSION_FILE) $(OBJ_DIR)/* $(BIN_DIR)/* test/htsutil
 	@cd src/utils/htslib && make clean > /dev/null
 	@test -e src/utils/htslib/config.mk || rm -f src/utils/htslib/config.h
+	@rm -rf $(SHELTIEBED_CRATE_DIR)/target
 .PHONY: clean
 
 test: all
